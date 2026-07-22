@@ -1,0 +1,123 @@
+from book2md.tts_text import (
+    Chapter,
+    markdown_to_tts_chapters,
+    merge_short_chapters,
+    slugify,
+    split_chapters,
+    strip_markdown_to_text,
+)
+
+
+def test_slugify_basic():
+    assert slugify("Chapter One: A New Hope!") == "chapter-one-a-new-hope"
+
+
+def test_slugify_korean():
+    assert slugify("1장 시작") == "1장-시작"
+
+
+def test_slugify_empty_falls_back():
+    assert slugify("!!!", fallback="chapter") == "chapter"
+
+
+def test_split_chapters_by_level():
+    md = "# Book Title\n\nintro text\n\n## Chapter One\n\nbody one\n\n## Chapter Two\n\nbody two\n"
+    chapters = split_chapters(md, level=2)
+    titles = [t for t, _ in chapters]
+    assert titles == ["intro", "Chapter One", "Chapter Two"]
+
+
+def test_split_chapters_no_matching_level_falls_back_to_full():
+    md = "## Chapter One\n\nbody\n"
+    assert split_chapters(md, level=1) == [("full", md)]
+
+
+def test_split_chapters_keeps_front_matter_as_intro():
+    md = "some preface\n\n## Chapter One\n\nbody\n"
+    chapters = split_chapters(md, level=2)
+    assert chapters[0][0] == "intro"
+    assert chapters[1][0] == "Chapter One"
+
+
+def test_strip_markdown_removes_footnotes():
+    md = "See the note.[^1]\n\n[^1]: This is a footnote."
+    text = strip_markdown_to_text(md)
+    assert "footnote" not in text
+    assert "[^1]" not in text
+    assert "See the note." in text
+
+
+def test_strip_markdown_removes_math():
+    md = "The formula $E=mc^2$ is famous.\n\n$$\\int_0^1 x dx$$\n"
+    text = strip_markdown_to_text(md)
+    assert "$" not in text
+    assert "The formula" in text and "is famous" in text
+
+
+def test_strip_markdown_removes_images_and_unwraps_links():
+    md = "![alt text](img.png)\n\nSee [the site](https://example.com) for more."
+    text = strip_markdown_to_text(md)
+    assert "![" not in text
+    assert "(https://example.com)" not in text
+    assert "See the site for more." in text
+
+
+def test_strip_markdown_removes_table_rows():
+    md = "text before\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\ntext after"
+    text = strip_markdown_to_text(md)
+    assert "|" not in text
+    assert "text before" in text and "text after" in text
+
+
+def test_strip_markdown_unwraps_emphasis_and_code():
+    md = "This is **bold**, *italic*, and `code`."
+    text = strip_markdown_to_text(md)
+    assert text == "This is bold, italic, and code."
+
+
+def test_strip_markdown_removes_heading_marks_and_list_markers():
+    md = "## A Heading\n\n- item one\n- item two\n\n1. first\n2. second\n"
+    text = strip_markdown_to_text(md)
+    assert "#" not in text
+    assert "A Heading" in text
+    assert "item one" in text and "first" in text
+    assert "- item" not in text
+
+
+def test_markdown_to_tts_chapters_dedupes_slugs():
+    md = "## Intro\n\na\n\n## Intro\n\nb\n"
+    chapters = markdown_to_tts_chapters(md, chapter_level=2)
+    slugs = [c.slug for c in chapters]
+    assert slugs == ["intro", "intro-2"]
+
+
+def _chapter(slug: str, word_count: int) -> Chapter:
+    return Chapter(slug=slug, title=slug, text=" ".join(["word"] * word_count))
+
+
+def test_merge_short_chapters_folds_noise_forward():
+    chapters = [_chapter("toc-1", 2), _chapter("toc-2", 3), _chapter("real-chapter", 500)]
+    merged = merge_short_chapters(chapters, min_words=100)
+    assert len(merged) == 1
+    assert merged[0].slug == "real-chapter"
+    assert merged[0].text.split().count("word") == 505
+
+
+def test_merge_short_chapters_keeps_chapters_above_threshold_separate():
+    chapters = [_chapter("a", 200), _chapter("b", 300)]
+    merged = merge_short_chapters(chapters, min_words=100)
+    assert [c.slug for c in merged] == ["a", "b"]
+
+
+def test_merge_short_chapters_trailing_short_chapter_merges_backward():
+    chapters = [_chapter("real-chapter", 500), _chapter("trailing-noise", 5)]
+    merged = merge_short_chapters(chapters, min_words=100)
+    assert len(merged) == 1
+    assert merged[0].slug == "real-chapter"
+
+
+def test_merge_short_chapters_all_short_keeps_last_as_only_chapter():
+    chapters = [_chapter("a", 2), _chapter("b", 3)]
+    merged = merge_short_chapters(chapters, min_words=100)
+    assert len(merged) == 1
+    assert merged[0].slug == "b"

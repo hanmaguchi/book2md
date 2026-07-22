@@ -1,0 +1,39 @@
+# book2md
+
+PDF 서적(텍스트본/스캔본, 한국어·영어)을 Markdown으로 변환하는 개인용 CLI 도구.
+
+- 추출 엔진: [marker-pdf](https://github.com/datalab-to/marker) — 레이아웃 인식 + Surya OCR 내장. 텍스트본/스캔본을 하나의 파이프라인으로 처리하며, 헤딩 레벨·각주·표·LaTeX 수식을 구조화해서 추출.
+- 출력 두 가지:
+  - `data/output/<book-slug>/full.md` — 보관·읽기용 정리된 Markdown
+  - `data/output/<book-slug>/tts/{n:02d}_{chapter}.txt` — 챕터별 TTS용 평문 (마크다운 문법·각주·수식 제거). [rainvoice](../rainvoice) Narrate 탭에 수동으로 붙여넣어 사용.
+
+## 설치
+
+```bash
+uv sync
+```
+
+## 사용법
+
+```bash
+uv run book2md convert data/input/my-book.pdf --lang en
+uv run book2md convert data/input/한국어책.pdf --lang ko --no-tts
+```
+
+- `--lang {en,ko}`: marker 자체에는 전달되지 않음(marker-pdf 1.10.1 `marker_single --help`에 언어 플래그가 없음 — Surya OCR이 완전 자동 언어감지). `--tts` 기본값을 정하는 용도로만 쓰임.
+- `--tts` / `--no-tts`: TTS용 평문 챕터 분할 생성 여부 (기본값: `--lang en`이면 켜짐, `ko`면 꺼짐)
+- `--out DIR`: 출력 루트 디렉터리 (기본 `data/output`)
+- `--chapter-level N`: 챕터 경계로 볼 헤딩 레벨 (기본 1, 즉 `#`)
+- `--min-chapter-words N`: 이보다 짧은 챕터는 다음 챕터로 병합(기본 100). TOC 항목·중복 표지·조각난 제목처럼 레이아웃 감지가 잘못 잡아낸 "가짜 챕터"를 걸러내는 용도.
+
+변환하면 터미널에 감지된 헤딩 아웃라인이 출력된다. **marker는 책 제목을 H1, 실제 챕터를 H2로 매기는 경우가 흔하다** — 아웃라인을 보고 챕터가 기대한 레벨에서 안 갈렸으면(`tts/01_full.txt` 하나만 나옴) `--chapter-level 2`로 다시 실행할 것.
+
+## 알려진 제약
+
+- `marker_single`은 `--mode fast`로 고정 호출하고, Surya의 OCR 백엔드를 `local_agent`(`/home/hanma/AI-workspace/local_agent`)에 이미 빌드돼 있는 CUDA `llama-server`로 돌린다(`SURYA_INFERENCE_BACKEND=llamacpp`). GPU 호스트에서 marker 기본값(`balanced` 모드, 그리고 `fast` 모드라도 실제 OCR이 필요한 페이지)은 Surya 추론을 Docker 컨테이너(NVIDIA 컨테이너 런타임 필요)로 띄우려 하는데, 이 머신엔 `nvidia-container-toolkit`이 없어 실패한다(`docker: unknown or invalid runtime name: nvidia`). `local_agent`의 llama-server를 재사용하면 Docker 없이 실제 GPU OCR이 동작한다(실측: 프롬프트 처리 속도 ~2500-3900 tok/s, CPU가 아닌 GPU 추론임을 확인). 이 바이너리가 없으면 자동으로 원래 Docker 경로로 폴백해서 그 에러를 그대로 낸다.
+- 레이아웃 기반 헤딩 감지는 완벽하지 않다 — 실제 책(242p, *The Psychology of Money*)으로 검증한 결과, 목차 항목·중복 표지·여러 줄로 쪼개진 챕터 제목이 각각 "챕터"로 오검출됐다. `--min-chapter-words`(기본 100)로 걸러내며, 실측상 노이즈는 1~80단어, 실제 챕터 본문은 250단어 이상으로 뚜렷이 구분됐다. 필터링 후에도 챕터 제목이 지저분한 경우(예: "4." 같은 숫자만 남는 경우)는 남을 수 있음 — 파일명이 안 예쁠 뿐 본문 내용은 온전함.
+- LaTeX 수식은 TTS 평문 단계에서 통째로 제거된다(문학/비문학 도서 위주라 가정). 인라인 `$...$` 스트리핑은 통화 표기("$5") 같은 경우 오탐할 수 있음.
+
+## 범위
+
+이 저장소는 PDF → Markdown/TTS텍스트 변환까지만 담당한다. rainvoice로의 자동 업로드/API 호출, 품질 검수 대시보드는 v1 범위 밖.

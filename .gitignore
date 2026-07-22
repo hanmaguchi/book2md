@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual env / uv
+.venv/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+
+# Runtime data (PDFs, generated markdown/audio-prep text)
+data/input/*
+!data/input/.gitkeep
+data/output/*
+!data/output/.gitkeep

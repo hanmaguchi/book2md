@@ -1,0 +1,34 @@
+[project]
+name = "book2md"
+version = "0.1.0"
+description = "Convert PDF books (native-text or scanned) into clean Markdown, plus TTS-ready plain text for rainvoice"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "marker-pdf>=1.10.1",
+]
+
+[project.scripts]
+book2md = "book2md.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["book2md"]
+
+[dependency-groups]
+dev = ["ruff>=0.6", "pytest>=8"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["book2md", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
