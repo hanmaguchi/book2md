@@ -50,12 +50,20 @@ def _surya_env() -> dict[str, str]:
     return env
 
 
-def extract_pdf(pdf_path: Path, marker_out_dir: Path, lang: str | None = None) -> Path:
+def extract_pdf(
+    pdf_path: Path,
+    marker_out_dir: Path,
+    lang: str | None = None,
+    page_range: str | None = None,
+) -> Path:
     """Run marker_single on `pdf_path`, writing into `marker_out_dir`.
 
     `lang` is currently unused by marker itself: as of marker-pdf 1.10.1, `marker_single --help`
     exposes no `--languages`/`--langs` flag - Surya OCR auto-detects language with no hint needed.
     Kept as a parameter so callers (e.g. the CLI's --tts default) can still key off it.
+
+    `page_range` is passed straight through to marker's own `--page_range` (0-indexed, e.g.
+    "0,5-10,20") - useful to convert just a chapter or a few pages instead of a whole book.
 
     Uses `--mode fast` (lightweight CPU layout/table detection, OCR only pages with garbled/empty
     text) combined with the llama.cpp OCR backend (see `_surya_env`) for when OCR is actually
@@ -72,6 +80,8 @@ def extract_pdf(pdf_path: Path, marker_out_dir: Path, lang: str | None = None) -
     marker_out_dir.mkdir(parents=True, exist_ok=True)
 
     cmd = ["marker_single", str(pdf_path), "--output_dir", str(marker_out_dir), "--mode", "fast"]
+    if page_range:
+        cmd += ["--page_range", page_range]
 
     result = subprocess.run(cmd, capture_output=True, text=True, env=_surya_env())
     if result.returncode != 0:

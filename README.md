@@ -25,6 +25,7 @@ uv run book2md convert data/input/한국어책.pdf --lang ko --no-tts
 - `--out DIR`: 출력 루트 디렉터리 (기본 `data/output`)
 - `--chapter-level N`: 챕터 경계로 볼 헤딩 레벨 (기본 1, 즉 `#`)
 - `--min-chapter-words N`: 이보다 짧은 챕터는 다음 챕터로 병합(기본 100). TOC 항목·중복 표지·조각난 제목처럼 레이아웃 감지가 잘못 잡아낸 "가짜 챕터"를 걸러내는 용도.
+- `--pages RANGE`: 전체가 아니라 지정한 페이지만 변환(0-indexed, marker 자체 문법 — `"12"`, `"5-10"`, `"0,5-10,20"`). 결과는 `data/output/<book-slug>/pages_<range>/`에 따로 쓰여서 전체 변환 결과(`full.md`/`tts/`)를 덮어쓰지 않음. 특정 챕터만 다시 확인하거나 빠르게 테스트할 때 유용.
 
 변환하면 터미널에 감지된 헤딩 아웃라인이 출력된다. **marker는 책 제목을 H1, 실제 챕터를 H2로 매기는 경우가 흔하다** — 아웃라인을 보고 챕터가 기대한 레벨에서 안 갈렸으면(`tts/01_full.txt` 하나만 나옴) `--chapter-level 2`로 다시 실행할 것.
 
@@ -33,6 +34,10 @@ uv run book2md convert data/input/한국어책.pdf --lang ko --no-tts
 - `marker_single`은 `--mode fast`로 고정 호출하고, Surya의 OCR 백엔드를 `local_agent`(`/home/hanma/AI-workspace/local_agent`)에 이미 빌드돼 있는 CUDA `llama-server`로 돌린다(`SURYA_INFERENCE_BACKEND=llamacpp`). GPU 호스트에서 marker 기본값(`balanced` 모드, 그리고 `fast` 모드라도 실제 OCR이 필요한 페이지)은 Surya 추론을 Docker 컨테이너(NVIDIA 컨테이너 런타임 필요)로 띄우려 하는데, 이 머신엔 `nvidia-container-toolkit`이 없어 실패한다(`docker: unknown or invalid runtime name: nvidia`). `local_agent`의 llama-server를 재사용하면 Docker 없이 실제 GPU OCR이 동작한다(실측: 프롬프트 처리 속도 ~2500-3900 tok/s, CPU가 아닌 GPU 추론임을 확인). 이 바이너리가 없으면 자동으로 원래 Docker 경로로 폴백해서 그 에러를 그대로 낸다.
 - 레이아웃 기반 헤딩 감지는 완벽하지 않다 — 실제 책으로 검증한 결과, 목차 항목·중복 표지·여러 줄로 쪼개진 챕터 제목이 각각 "챕터"로 오검출됐다. `--min-chapter-words`(기본 100)로 걸러내며, 실측상 노이즈는 1~80단어, 실제 챕터 본문은 250단어 이상으로 뚜렷이 구분됐다. 필터링 후에도 챕터 제목이 지저분한 경우(예: "4." 같은 숫자만 남는 경우)는 남을 수 있음 — 파일명이 안 예쁠 뿐 본문 내용은 온전함.
 - LaTeX 수식은 TTS 평문 단계에서 통째로 제거된다(문학/비문학 도서 위주라 가정). 인라인 `$...$` 스트리핑은 통화 표기("$5") 같은 경우 오탐할 수 있음.
+
+## 큰 스캔본 책 변환이 오래 걸리거나 중간에 끊길 때
+
+전량 스캔본 책은 페이지당 OCR이 필요해 시간이 걸린다(실측 페이지당 약 7~8초 — 200페이지대 책은 20~30분). 터미널에서 직접 돌리면 그냥 끝까지 도니 보통은 문제 없음. 그런데도 특정 환경(예: 세션이 자주 재시작되는 샌드박스 등)에서 중간에 계속 끊긴다면, `--pages`로 구간을 나눠서 여러 번 돌리고 결과를 합치는 수동 우회가 가능하다. 이게 자주 필요해지면 자동 청크 분할 기능(예: `--chunk-pages N`)을 추가하는 걸 고려할 것 — 지금은 실제로 필요해지기 전까지는 보류.
 
 ## 범위
 

@@ -19,6 +19,7 @@ def convert(
     tts: bool | None,
     chapter_level: int,
     min_chapter_words: int,
+    page_range: str | None = None,
 ) -> None:
     if not pdf_path.exists():
         print(f"error: no such file: {pdf_path}", file=sys.stderr)
@@ -29,10 +30,16 @@ def convert(
 
     book_slug = slugify(pdf_path.stem, fallback="book")
     book_dir = out_root / book_slug
+    # A page-range run writes into its own subfolder so it can't clobber a previous full-book
+    # conversion (e.g. re-checking one chapter shouldn't wipe out full.md/tts from a full run).
+    if page_range:
+        book_dir = book_dir / f"pages_{slugify(page_range, fallback='range')}"
     marker_out_dir = book_dir / "_marker"
 
-    print(f"[1/3] extracting with marker-pdf (lang={lang or 'auto'}) ...")
-    raw_md_path = extract_pdf(pdf_path, marker_out_dir, lang)
+    print(
+        f"[1/3] extracting with marker-pdf (lang={lang or 'auto'}, pages={page_range or 'all'}) ..."
+    )
+    raw_md_path = extract_pdf(pdf_path, marker_out_dir, lang, page_range)
     raw_md = raw_md_path.read_text(encoding="utf-8")
 
     print("[2/3] cleaning markdown ...")
@@ -94,6 +101,16 @@ def main() -> None:
         default=100,
         help="Chapters shorter than this are merged into the next one (filters TOC/cover noise)",
     )
+    p_convert.add_argument(
+        "--pages",
+        type=str,
+        default=None,
+        help=(
+            "Convert only these pages, 0-indexed (marker's own syntax): a single page '12', "
+            "a range '5-10', or a comma-separated mix '0,5-10,20'. Output goes to a "
+            "pages_<range>/ subfolder so it won't overwrite a full-book conversion."
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -106,6 +123,7 @@ def main() -> None:
                 args.tts,
                 args.chapter_level,
                 args.min_chapter_words,
+                args.pages,
             )
         except (MarkerNotFoundError, MarkerExtractionError) as e:
             print(f"error: {e}", file=sys.stderr)
