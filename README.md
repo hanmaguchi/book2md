@@ -31,9 +31,9 @@ uv run book2md convert data/input/한국어책.pdf --lang ko --no-tts
 ## 알려진 제약
 
 - `marker_single`은 `--mode fast`로 고정 호출하고, Surya의 OCR 백엔드를 `local_agent`(`/home/hanma/AI-workspace/local_agent`)에 이미 빌드돼 있는 CUDA `llama-server`로 돌린다(`SURYA_INFERENCE_BACKEND=llamacpp`). GPU 호스트에서 marker 기본값(`balanced` 모드, 그리고 `fast` 모드라도 실제 OCR이 필요한 페이지)은 Surya 추론을 Docker 컨테이너(NVIDIA 컨테이너 런타임 필요)로 띄우려 하는데, 이 머신엔 `nvidia-container-toolkit`이 없어 실패한다(`docker: unknown or invalid runtime name: nvidia`). `local_agent`의 llama-server를 재사용하면 Docker 없이 실제 GPU OCR이 동작한다(실측: 프롬프트 처리 속도 ~2500-3900 tok/s, CPU가 아닌 GPU 추론임을 확인). 이 바이너리가 없으면 자동으로 원래 Docker 경로로 폴백해서 그 에러를 그대로 낸다.
-- 레이아웃 기반 헤딩 감지는 완벽하지 않다 — 실제 책(242p, *The Psychology of Money*)으로 검증한 결과, 목차 항목·중복 표지·여러 줄로 쪼개진 챕터 제목이 각각 "챕터"로 오검출됐다. `--min-chapter-words`(기본 100)로 걸러내며, 실측상 노이즈는 1~80단어, 실제 챕터 본문은 250단어 이상으로 뚜렷이 구분됐다. 필터링 후에도 챕터 제목이 지저분한 경우(예: "4." 같은 숫자만 남는 경우)는 남을 수 있음 — 파일명이 안 예쁠 뿐 본문 내용은 온전함.
+- 레이아웃 기반 헤딩 감지는 완벽하지 않다 — 실제 책으로 검증한 결과, 목차 항목·중복 표지·여러 줄로 쪼개진 챕터 제목이 각각 "챕터"로 오검출됐다. `--min-chapter-words`(기본 100)로 걸러내며, 실측상 노이즈는 1~80단어, 실제 챕터 본문은 250단어 이상으로 뚜렷이 구분됐다. 필터링 후에도 챕터 제목이 지저분한 경우(예: "4." 같은 숫자만 남는 경우)는 남을 수 있음 — 파일명이 안 예쁠 뿐 본문 내용은 온전함.
 - LaTeX 수식은 TTS 평문 단계에서 통째로 제거된다(문학/비문학 도서 위주라 가정). 인라인 `$...$` 스트리핑은 통화 표기("$5") 같은 경우 오탐할 수 있음.
 
 ## 범위
 
-이 저장소는 PDF → Markdown/TTS텍스트 변환까지만 담당한다. rainvoice로의 자동 업로드/API 호출, 품질 검수 대시보드는 v1 범위 밖.
+이 저장소는 PDF → Markdown/TTS텍스트 변환까지만 담당한다.
