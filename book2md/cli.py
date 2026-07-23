@@ -88,12 +88,32 @@ def convert(
                     f"    merged {raw_count - len(chapters)} short chapter(s) "
                     f"(< {min_chapter_words} words, likely TOC/cover noise) into their neighbor"
                 )
+        unstripped = [c.title for c in chapters if not c.title_stripped]
+        if sections is not None and unstripped:
+            print(
+                f"    warning: couldn't locate the printed title in {len(unstripped)} chapter(s) "
+                f"- it will be narrated twice: {', '.join(unstripped)}"
+            )
+
         tts_dir = book_dir / "tts"
         tts_dir.mkdir(parents=True, exist_ok=True)
+        # Chapter files are numbered and named after the split, so a re-run with different
+        # settings writes a different set - leftovers from the previous run would be narrated too.
+        stale = [p for p in tts_dir.glob("*.txt")]
+        for p in stale:
+            p.unlink()
+        if stale:
+            print(f"    removed {len(stale)} chapter file(s) from a previous run")
         for i, chapter in enumerate(chapters, start=1):
             out_path = tts_dir / f"{i:02d}_{chapter.slug}.txt"
-            out_path.write_text(chapter.text, encoding="utf-8")
+            out_path.write_text(f"{chapter.title}\n\n{chapter.text}\n", encoding="utf-8")
         print(f"    wrote {len(chapters)} chapter file(s) to {tts_dir}")
+
+        audiobook_path = book_dir / "audiobook.md"
+        audiobook_path.write_text(
+            "\n\n".join(f"# {c.title}\n\n{c.text}" for c in chapters) + "\n", encoding="utf-8"
+        )
+        print(f"    wrote {audiobook_path} ({len(chapters)} chapters, one # heading each)")
     else:
         print("[3/3] skipped (--no-tts)")
 

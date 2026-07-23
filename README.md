@@ -3,9 +3,12 @@
 PDF 서적(텍스트본/스캔본, 한국어·영어)을 Markdown으로 변환하는 개인용 CLI 도구.
 
 - 추출 엔진: [marker-pdf](https://github.com/datalab-to/marker) — 레이아웃 인식 + Surya OCR 내장. 텍스트본/스캔본을 하나의 파이프라인으로 처리하며, 헤딩 레벨·각주·표·LaTeX 수식을 구조화해서 추출.
-- 출력 두 가지:
+- 출력 세 가지:
   - `data/output/<book-slug>/full.md` — 보관·읽기용 정리된 Markdown
-  - `data/output/<book-slug>/tts/{n:02d}_{chapter}.txt` — 챕터별 TTS용 평문 (마크다운 문법·각주·수식 제거). [rainvoice](../rainvoice) Narrate 탭에 수동으로 붙여넣어 사용.
+  - `data/output/<book-slug>/tts/{n:02d}_{chapter}.txt` — 챕터별 TTS용 평문 (마크다운 문법·각주·수식 제거). 첫 줄은 목차에서 가져온 챕터 제목. [rainvoice](../rainvoice) Narrate 탭에 한 챕터씩 붙여넣어 사용.
+  - `data/output/<book-slug>/audiobook.md` — 위 챕터들을 `# 제목` 헤딩 하나씩 붙여 이어붙인 단일 파일. rainvoice Audiobook 탭에 통째로 넣는 용도.
+
+  **`full.md`를 rainvoice에 넣지 말 것.** marker의 헤딩 레벨은 챕터 경계로 쓸 수 없다(아래 "알려진 제약") — 실측상 정답 25챕터인 책이 70챕터로 잘린다. 챕터 경계 정보는 PDF 목차에 있고, `audiobook.md`가 그걸 반영한 결과물이다.
 
 ## 설치
 
@@ -36,6 +39,7 @@ uv run book2md convert data/input/한국어책.pdf --lang ko --no-tts
 
 - `marker_single`은 `--mode fast`로 고정 호출하고, Surya의 OCR 백엔드를 `local_agent`(`/home/hanma/AI-workspace/local_agent`)에 이미 빌드돼 있는 CUDA `llama-server`로 돌린다(`SURYA_INFERENCE_BACKEND=llamacpp`). GPU 호스트에서 marker 기본값(`balanced` 모드, 그리고 `fast` 모드라도 실제 OCR이 필요한 페이지)은 Surya 추론을 Docker 컨테이너(NVIDIA 컨테이너 런타임 필요)로 띄우려 하는데, 이 머신엔 `nvidia-container-toolkit`이 없어 실패한다(`docker: unknown or invalid runtime name: nvidia`). `local_agent`의 llama-server를 재사용하면 Docker 없이 실제 GPU OCR이 동작한다(실측: 프롬프트 처리 속도 ~2500-3900 tok/s, CPU가 아닌 GPU 추론임을 확인). 이 바이너리가 없으면 자동으로 원래 Docker 경로로 폴백해서 그 에러를 그대로 낸다.
 - **레이아웃 기반 헤딩 감지는 챕터 분할에 쓸 만큼 일관되지 않다.** marker의 헤딩 레벨은 폰트 크기 추정이라 같은 책 안에서 실제 챕터가 H1/H3/H2에 뒤죽박죽 배정되고, 챕터 본문 속 소제목이 H1으로 잡히며, 챕터 번호와 제목이 별개 헤딩으로 쪼개진다(`# 4.` + `## Confounding Compounding`). 그래서 `--chapter-level`을 뭘로 줘도 깨끗하게 안 갈린다 — 이게 `--split toc`가 기본값인 이유.
+- 챕터 제목도 marker가 제각각으로 쪼개 놓는다(`# 19.` + `# All` + `# Together` + `# Now`, 또는 헤딩 없이 볼드 4줄). 목차 제목을 알고 있으므로 앞줄을 하나씩 누적해 목차 제목과 일치하는 지점까지를 제목 블록으로 보고 지운 뒤, 목차 제목을 다시 얹는다. 일치점을 못 찾으면 아무것도 지우지 않고 경고를 출력한다 — 제목이 두 번 낭독될 뿐 본문은 온전하다(실측: 인쇄면에 제목이 아예 없는 판권지 1개만 해당).
 - 목차 분할은 링크된 목차가 있어야 동작한다. 목차의 각 항목이 본문 앵커로 연결돼 있어야 하며(`The Psychology of Money` 실측: 목차 25개 ↔ 본문 앵커 25개, 완전 일치), 없으면 헤딩 방식으로 폴백한다. 목차 첫 항목 이전의 앞부속(표지·헌사·목차 자체)은 챕터가 아니므로 버려진다.
 - 헤딩 방식으로 폴백했을 때는 위 오검출이 그대로 나타난다. `--min-chapter-words`(기본 100)로 걸러내며, 실측상 노이즈는 1~80단어, 실제 챕터 본문은 250단어 이상으로 뚜렷이 구분됐다. 필터링 후에도 챕터 제목이 지저분한 경우(예: "4." 같은 숫자만 남는 경우)는 남을 수 있음 — 파일명이 안 예쁠 뿐 본문 내용은 온전함.
 - LaTeX 수식은 TTS 평문 단계에서 통째로 제거된다(문학/비문학 도서 위주라 가정). 인라인 `$...$` 스트리핑은 통화 표기("$5") 같은 경우 오탐할 수 있음.

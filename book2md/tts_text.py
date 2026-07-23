@@ -25,6 +25,9 @@ _BLOCKQUOTE_RE = re.compile(r"^>\s?", re.MULTILINE)
 _LIST_MARKER_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+", re.MULTILINE)
 # marker emits page anchors as raw HTML (`<span id="page-51-0"></span>`); TTS must not read them.
 _HTML_TAG_RE = re.compile(r"</?[a-zA-Z][^>\n]*>")
+_HRULE_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$", re.MULTILINE)
+_NORM_RE = re.compile(r"[^a-z0-9가-힣]+")
+_LEADING_NUMBER_RE = re.compile(r"^\s*\d+\s*[.:)]\s*")
 _SLUG_RE = re.compile(r"[^a-z0-9가-힣]+")
 _TOC_ENTRY_RE = re.compile(r"^\s*(?:#{1,6}\s+)?\**\s*\[([^\]]+)\]\(#(page-\d+-\d+)\)([^\[\]]*)$")
 _HEADING_ONLY_RE = re.compile(r"^\s*#{1,6}\s+\S")
@@ -52,6 +55,7 @@ def strip_markdown_to_text(body_md: str) -> str:
     text = _INLINE_CODE_RE.sub(r"\1", text)
     text = _BLOCKQUOTE_RE.sub("", text)
     text = _LIST_MARKER_RE.sub("", text)
+    text = _HRULE_RE.sub("", text)
     text = collapse_blank_lines(dehyphenate(text))
     return text.strip()
 
@@ -61,6 +65,18 @@ class Chapter:
     slug: str
     title: str
     text: str
+    # False when the chapter's own rendering of its title couldn't be located and removed, so
+    # `text` still opens with some version of it (see _strip_title_block).
+    title_stripped: bool = True
+
+
+def _clean_title(text: str) -> str:
+    """Titles are written into the TTS text and narrated, so markdown emphasis has to go.
+
+    Emphasis around a title is routinely unbalanced in marker's output (a TOC entry wrapping onto
+    a second line leaves a stray `**`), so drop the marks outright rather than unwrap pairs.
+    """
+    return re.sub(r"\s+", " ", text.replace("*", "").replace("`", "").replace("#", "")).strip()
 
 
 def split_chapters(md_text: str, level: int = 1) -> list[tuple[str, str]]:
@@ -81,17 +97,12 @@ def split_chapters(md_text: str, level: int = 1) -> list[tuple[str, str]]:
         chapters.append(("intro", intro))
 
     for i, m in enumerate(matches):
-        title = m.group(1).strip()
+        title = _clean_title(m.group(1))
         start = m.start()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(md_text)
         chapters.append((title, md_text[start:end]))
 
     return chapters
-
-
-def _toc_title(head: str, tail: str) -> str:
-    """A wrapped TOC title spills past the link: `[A long title](#page-9-0) rest of it`."""
-    return re.sub(r"\s+", " ", f"{head} {tail}".replace("*", "").replace("#", "")).strip()
 
 
 def _find_toc(lines: list[str], max_gap: int = 3, min_entries: int = 5) -> list[tuple[str, str]]:
@@ -110,7 +121,7 @@ def _find_toc(lines: list[str], max_gap: int = 3, min_entries: int = 5) -> list[
             if len(cluster) >= min_entries:
                 break
             cluster = []
-        cluster.append((i, _toc_title(m.group(1), m.group(3)), m.group(2)))
+        cluster.append((i, _clean_title(f"{m.group(1)} {m.group(3)}"), m.group(2)))
     if len(cluster) < min_entries:
         return []
     return [(title, anchor) for _, title, anchor in cluster]
@@ -167,10 +178,46 @@ def _trim_dangling_heading(section: str) -> str:
     return "\n".join(lines).strip()
 
 
+def _norm(text: str) -> str:
+    return _NORM_RE.sub("", text.lower())
+
+
+def _strip_title_block(section: str, title: str, max_lines: int = 6) -> tuple[str, bool]:
+    """Remove the chapter's own rendering of its title from the top of `section`.
+
+    marker spreads a title over however many lines and heading levels the PDF's layout suggests
+    ("# 19." + "# All" + "# Together" + "# Now", or four bold lines with no heading at all), so
+    there is no one line to drop. What we do have is the expected title, so consume leading lines
+    until what they spell out matches it. Callers write the known-good title back on top; without
+    this the title would be narrated twice, in marker's mangled form.
+
+    Returns (section, stripped). On no match the section is returned untouched — a title read
+    twice is a better failure than body text silently eaten.
+    """
+    lines = section.split("\n")
+    targets = {_norm(title), _norm(_LEADING_NUMBER_RE.sub("", title))}
+    acc = ""
+    seen = 0
+    for i, line in enumerate(lines):
+        stripped = _HTML_TAG_RE.sub("", line).strip()
+        if not stripped or _HRULE_RE.match(stripped):
+            continue
+        seen += 1
+        if seen > max_lines:
+            break
+        acc += _norm(stripped)
+        if acc in targets:
+            return "\n".join(lines[i + 1 :]).strip(), True
+        if not any(t.startswith(acc) for t in targets):
+            break
+    return section.strip(), False
+
+
 def chapters_from_sections(sections: list[tuple[str, str]]) -> list[Chapter]:
     chapters = []
     seen_slugs: dict[str, int] = {}
     for title, body_md in sections:
+        body_md, stripped = _strip_title_block(body_md, title)
         text = strip_markdown_to_text(body_md)
         if not text:
             continue
@@ -178,7 +225,7 @@ def chapters_from_sections(sections: list[tuple[str, str]]) -> list[Chapter]:
         seen_slugs[slug] = seen_slugs.get(slug, 0) + 1
         if seen_slugs[slug] > 1:
             slug = f"{slug}-{seen_slugs[slug]}"
-        chapters.append(Chapter(slug=slug, title=title, text=text))
+        chapters.append(Chapter(slug=slug, title=title, text=text, title_stripped=stripped))
     return chapters
 
 

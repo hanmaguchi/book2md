@@ -1,5 +1,6 @@
 from book2md.tts_text import (
     Chapter,
+    chapters_from_sections,
     markdown_to_tts_chapters,
     merge_short_chapters,
     slugify,
@@ -46,7 +47,7 @@ def test_split_chapters_keeps_front_matter_as_intro():
 
 TOC_5 = "\n\n".join(
     [
-        "**[Intro](#page-1-0)**",
+        "**[Introduction](#page-1-0)**",
         "## **[1. One](#page-2-0)**",
         "# **[2. Two](#page-3-0)**",
         "### **[3. Three](#page-4-0)**",
@@ -68,6 +69,7 @@ BODY_5 = "\n\n".join(
         "### Three",
         "body three",
         '<span id="page-5-0"></span>',
+        "## Endnotes",
         "notes",
     ]
 )
@@ -75,7 +77,7 @@ BODY_5 = "\n\n".join(
 
 def test_split_by_toc_uses_toc_titles_not_heading_levels():
     sections = split_chapters_by_toc(_book_with_toc(TOC_5, BODY_5))
-    assert [t for t, _ in sections] == ["Intro", "1. One", "2. Two", "3. Three", "Endnotes"]
+    assert [t for t, _ in sections] == ["Introduction", "1. One", "2. Two", "3. Three", "Endnotes"]
     assert "body two" in dict(sections)["2. Two"]
     assert "body two" not in dict(sections)["1. One"]
 
@@ -107,6 +109,39 @@ def test_split_by_toc_trims_dangling_chapter_number():
     sections = dict(split_chapters_by_toc(_book_with_toc(TOC_5, body)))
     assert not sections["1. One"].endswith("2.")
     assert sections["1. One"].endswith("body one")
+
+
+def test_split_chapters_strips_emphasis_from_titles():
+    md = "# **An A-Mazing Way**\n\na\n\n# *A Discussion* Later\n\nb\n"
+    assert [t for t, _ in split_chapters(md, level=1)] == [
+        "An A-Mazing Way",
+        "A Discussion Later",
+    ]
+
+
+def test_chapters_drop_the_printed_title_block():
+    sections = split_chapters_by_toc(_book_with_toc(TOC_5, BODY_5))
+    chapters = chapters_from_sections(sections)
+    assert all(c.title_stripped for c in chapters)
+    assert chapters[1].title == "1. One"
+    assert chapters[1].text == "body one"
+
+
+def test_chapters_drop_a_title_split_across_lines():
+    body = BODY_5.replace("### Three", "# 3.\n\n# Thr\n\n# ee")
+    chapters = chapters_from_sections(split_chapters_by_toc(_book_with_toc(TOC_5, body)))
+    assert chapters[3].text == "body three"
+
+
+def test_chapters_keep_body_when_title_never_printed():
+    body = BODY_5.replace("## One\n\n", "")
+    chapters = chapters_from_sections(split_chapters_by_toc(_book_with_toc(TOC_5, body)))
+    assert chapters[1].title_stripped is False
+    assert chapters[1].text == "body one"
+
+
+def test_strip_markdown_removes_horizontal_rules():
+    assert strip_markdown_to_text("epigraph\n\n---\n\nbody") == "epigraph\n\nbody"
 
 
 def test_strip_markdown_removes_html_page_anchors():
