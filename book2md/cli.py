@@ -5,7 +5,13 @@ from pathlib import Path
 
 from book2md.extract import MarkerExtractionError, MarkerNotFoundError, extract_pdf
 from book2md.postprocess import clean_markdown, extract_heading_outline
-from book2md.tts_text import markdown_to_tts_chapters, merge_short_chapters, slugify
+from book2md.tts_text import (
+    chapters_from_sections,
+    merge_short_chapters,
+    slugify,
+    split_chapters,
+    split_chapters_by_toc,
+)
 
 
 def _default_tts(lang: str | None) -> bool:
@@ -20,6 +26,7 @@ def convert(
     chapter_level: int,
     min_chapter_words: int,
     page_range: str | None = None,
+    split: str = "toc",
 ) -> None:
     if not pdf_path.exists():
         print(f"error: no such file: {pdf_path}", file=sys.stderr)
@@ -61,15 +68,26 @@ def convert(
         print(f"      ... and {len(outline) - 40} more")
 
     if tts:
-        print(f"[3/3] splitting into TTS chapters (heading level {chapter_level}) ...")
-        chapters = markdown_to_tts_chapters(full_md, chapter_level)
-        raw_count = len(chapters)
-        chapters = merge_short_chapters(chapters, min_chapter_words)
-        if len(chapters) != raw_count:
+        print("[3/3] splitting into TTS chapters ...")
+        sections = None if split == "heading" else split_chapters_by_toc(full_md)
+        if sections is not None:
             print(
-                f"    merged {raw_count - len(chapters)} short chapter(s) "
-                f"(< {min_chapter_words} words, likely TOC/cover noise) into their neighbor"
+                f"    split on the book's linked table of contents ({len(sections)} entries; "
+                "front matter before the first entry is excluded)"
             )
+            chapters = chapters_from_sections(sections)
+        else:
+            if split == "toc":
+                print("    no linked table of contents found - falling back to heading split")
+            print(f"    split on heading level {chapter_level}")
+            chapters = chapters_from_sections(split_chapters(full_md, chapter_level))
+            raw_count = len(chapters)
+            chapters = merge_short_chapters(chapters, min_chapter_words)
+            if len(chapters) != raw_count:
+                print(
+                    f"    merged {raw_count - len(chapters)} short chapter(s) "
+                    f"(< {min_chapter_words} words, likely TOC/cover noise) into their neighbor"
+                )
         tts_dir = book_dir / "tts"
         tts_dir.mkdir(parents=True, exist_ok=True)
         for i, chapter in enumerate(chapters, start=1):
@@ -93,7 +111,19 @@ def main() -> None:
     p_convert.add_argument("--no-tts", dest="tts", action="store_false")
     p_convert.add_argument("--out", type=Path, default=Path("data/output"), help="Output root dir")
     p_convert.add_argument(
-        "--chapter-level", type=int, default=1, help="Heading level treated as a chapter boundary"
+        "--split",
+        choices=["toc", "heading"],
+        default="toc",
+        help=(
+            "How to find chapter boundaries: 'toc' uses the book's linked table of contents "
+            "and falls back to headings if there isn't one; 'heading' forces the heading split"
+        ),
+    )
+    p_convert.add_argument(
+        "--chapter-level",
+        type=int,
+        default=1,
+        help="Heading level treated as a chapter boundary (heading split only)",
     )
     p_convert.add_argument(
         "--min-chapter-words",
@@ -124,6 +154,7 @@ def main() -> None:
                 args.chapter_level,
                 args.min_chapter_words,
                 args.pages,
+                args.split,
             )
         except (MarkerNotFoundError, MarkerExtractionError) as e:
             print(f"error: {e}", file=sys.stderr)

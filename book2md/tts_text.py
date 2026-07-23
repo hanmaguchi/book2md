@@ -23,7 +23,11 @@ _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _CODE_FENCE_RE = re.compile(r"^```.*$", re.MULTILINE)
 _BLOCKQUOTE_RE = re.compile(r"^>\s?", re.MULTILINE)
 _LIST_MARKER_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+", re.MULTILINE)
+# marker emits page anchors as raw HTML (`<span id="page-51-0"></span>`); TTS must not read them.
+_HTML_TAG_RE = re.compile(r"</?[a-zA-Z][^>\n]*>")
 _SLUG_RE = re.compile(r"[^a-z0-9가-힣]+")
+_TOC_ENTRY_RE = re.compile(r"^\s*(?:#{1,6}\s+)?\**\s*\[([^\]]+)\]\(#(page-\d+-\d+)\)([^\[\]]*)$")
+_HEADING_ONLY_RE = re.compile(r"^\s*#{1,6}\s+\S")
 
 
 def slugify(text: str, fallback: str = "chapter") -> str:
@@ -38,6 +42,7 @@ def strip_markdown_to_text(body_md: str) -> str:
     text = _MATH_BLOCK_RE.sub("", text)
     text = _MATH_INLINE_RE.sub("", text)
     text = _IMAGE_RE.sub("", text)
+    text = _HTML_TAG_RE.sub("", text)
     text = _LINK_RE.sub(r"\1", text)
     text = _TABLE_ROW_RE.sub("", text)
     text = _CODE_FENCE_RE.sub("", text)
@@ -84,10 +89,88 @@ def split_chapters(md_text: str, level: int = 1) -> list[tuple[str, str]]:
     return chapters
 
 
-def markdown_to_tts_chapters(md_text: str, chapter_level: int = 1) -> list[Chapter]:
+def _toc_title(head: str, tail: str) -> str:
+    """A wrapped TOC title spills past the link: `[A long title](#page-9-0) rest of it`."""
+    return re.sub(r"\s+", " ", f"{head} {tail}".replace("*", "").replace("#", "")).strip()
+
+
+def _find_toc(lines: list[str], max_gap: int = 3, min_entries: int = 5) -> list[tuple[str, str]]:
+    """First tight cluster of standalone `[title](#page-N-M)` lines — the table of contents.
+
+    Endnote citations have the same shape, so a lone match means nothing; only a run of them
+    spaced no more than `max_gap` lines apart is a TOC. The first such run wins, since the TOC
+    precedes the body.
+    """
+    cluster: list[tuple[int, str, str]] = []
+    for i, line in enumerate(lines):
+        m = _TOC_ENTRY_RE.match(line)
+        if not m:
+            continue
+        if cluster and i - cluster[-1][0] > max_gap:
+            if len(cluster) >= min_entries:
+                break
+            cluster = []
+        cluster.append((i, _toc_title(m.group(1), m.group(3)), m.group(2)))
+    if len(cluster) < min_entries:
+        return []
+    return [(title, anchor) for _, title, anchor in cluster]
+
+
+def split_chapters_by_toc(md_text: str) -> list[tuple[str, str]] | None:
+    """Split on the book's own linked table of contents. Returns None if there isn't one.
+
+    marker's heading levels come from font-size layout guesses and are not consistent within a
+    book (real chapters land on h1/h2/h3 interchangeably, and in-chapter subheadings land on h1),
+    so splitting by level produces both false chapters and split-in-half titles. When the PDF has
+    a linked TOC, its `[title](#page-N-0)` entries resolve to `<span id="page-N-0">` anchors in
+    the body and give an exact, book-authored chapter map instead.
+    """
+    lines = md_text.split("\n")
+    toc = _find_toc(lines)
+    if not toc:
+        return None
+
+    # Search for anchors only after the TOC so a TOC entry can't match its own line.
+    body_offset = sum(len(line) + 1 for line in lines[: _toc_end(lines, toc)])
+    body = md_text[body_offset:]
+
+    starts: list[tuple[int, str]] = []
+    for title, anchor in toc:
+        m = re.search(rf'<span id="{re.escape(anchor)}"\s*>', body)
+        if m:
+            starts.append((m.start(), title))
+    if not starts:
+        return None
+    starts.sort()
+
+    sections: list[tuple[str, str]] = []
+    for i, (pos, title) in enumerate(starts):
+        end = starts[i + 1][0] if i + 1 < len(starts) else len(body)
+        sections.append((title, _trim_dangling_heading(body[pos:end])))
+    return sections
+
+
+def _toc_end(lines: list[str], toc: list[tuple[str, str]]) -> int:
+    last_anchor = toc[-1][1]
+    for i in range(len(lines) - 1, -1, -1):
+        if f"](#{last_anchor})" in lines[i]:
+            return i + 1
+    return 0
+
+
+def _trim_dangling_heading(section: str) -> str:
+    """Drop trailing heading-only lines — a chapter number ("# 4.") often sits just before the
+    next chapter's anchor and would otherwise end up glued to the previous chapter."""
+    lines = section.rstrip().split("\n")
+    while lines and (not lines[-1].strip() or _HEADING_ONLY_RE.match(lines[-1])):
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
+def chapters_from_sections(sections: list[tuple[str, str]]) -> list[Chapter]:
     chapters = []
     seen_slugs: dict[str, int] = {}
-    for title, body_md in split_chapters(md_text, chapter_level):
+    for title, body_md in sections:
         text = strip_markdown_to_text(body_md)
         if not text:
             continue
@@ -97,6 +180,10 @@ def markdown_to_tts_chapters(md_text: str, chapter_level: int = 1) -> list[Chapt
             slug = f"{slug}-{seen_slugs[slug]}"
         chapters.append(Chapter(slug=slug, title=title, text=text))
     return chapters
+
+
+def markdown_to_tts_chapters(md_text: str, chapter_level: int = 1) -> list[Chapter]:
+    return chapters_from_sections(split_chapters(md_text, chapter_level))
 
 
 def merge_short_chapters(chapters: list[Chapter], min_words: int = 100) -> list[Chapter]:

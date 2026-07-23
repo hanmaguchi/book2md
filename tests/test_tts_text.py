@@ -4,8 +4,13 @@ from book2md.tts_text import (
     merge_short_chapters,
     slugify,
     split_chapters,
+    split_chapters_by_toc,
     strip_markdown_to_text,
 )
+
+
+def _book_with_toc(toc_lines: str, body: str) -> str:
+    return f"cover page\n\n{toc_lines}\n\n{body}"
 
 
 def test_slugify_basic():
@@ -37,6 +42,76 @@ def test_split_chapters_keeps_front_matter_as_intro():
     chapters = split_chapters(md, level=2)
     assert chapters[0][0] == "intro"
     assert chapters[1][0] == "Chapter One"
+
+
+TOC_5 = "\n\n".join(
+    [
+        "**[Intro](#page-1-0)**",
+        "## **[1. One](#page-2-0)**",
+        "# **[2. Two](#page-3-0)**",
+        "### **[3. Three](#page-4-0)**",
+        "**[Endnotes](#page-5-0)**",
+    ]
+)
+BODY_5 = "\n\n".join(
+    [
+        '<span id="page-1-0"></span>',
+        "# INTRODUCTION",
+        "intro body",
+        '<span id="page-2-0"></span>',
+        "## One",
+        "body one",
+        '<span id="page-3-0"></span>',
+        "# Two",
+        "body two",
+        '<span id="page-4-0"></span>',
+        "### Three",
+        "body three",
+        '<span id="page-5-0"></span>',
+        "notes",
+    ]
+)
+
+
+def test_split_by_toc_uses_toc_titles_not_heading_levels():
+    sections = split_chapters_by_toc(_book_with_toc(TOC_5, BODY_5))
+    assert [t for t, _ in sections] == ["Intro", "1. One", "2. Two", "3. Three", "Endnotes"]
+    assert "body two" in dict(sections)["2. Two"]
+    assert "body two" not in dict(sections)["1. One"]
+
+
+def test_split_by_toc_drops_front_matter():
+    sections = split_chapters_by_toc(_book_with_toc(TOC_5, BODY_5))
+    assert "cover page" not in "".join(body for _, body in sections)
+
+
+def test_split_by_toc_returns_none_without_toc():
+    assert split_chapters_by_toc("# Chapter One\n\nbody\n") is None
+
+
+def test_split_by_toc_ignores_scattered_endnote_links():
+    md = "# Ch\n\nbody\n\n" + "\n\nfiller\n\n".join(
+        f'[{i} Some citation.](#page-{i}-0)\n\n<span id="page-{i}-0"></span>' for i in range(1, 8)
+    )
+    assert split_chapters_by_toc(md) is None
+
+
+def test_split_by_toc_joins_wrapped_title():
+    toc = TOC_5.replace("**[2. Two](#page-3-0)**", "**[2. A Very Long](#page-3-0) Wrapped Title**")
+    sections = split_chapters_by_toc(_book_with_toc(toc, BODY_5))
+    assert [t for t, _ in sections][2] == "2. A Very Long Wrapped Title"
+
+
+def test_split_by_toc_trims_dangling_chapter_number():
+    body = BODY_5.replace('<span id="page-3-0"></span>', '# 2.\n\n<span id="page-3-0"></span>')
+    sections = dict(split_chapters_by_toc(_book_with_toc(TOC_5, body)))
+    assert not sections["1. One"].endswith("2.")
+    assert sections["1. One"].endswith("body one")
+
+
+def test_strip_markdown_removes_html_page_anchors():
+    text = strip_markdown_to_text('<span id="page-51-0"></span>\n\nreal body\n')
+    assert text == "real body"
 
 
 def test_strip_markdown_removes_footnotes():
