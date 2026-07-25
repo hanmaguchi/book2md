@@ -5,8 +5,10 @@ from pathlib import Path
 
 from book2md.extract import MarkerExtractionError, MarkerNotFoundError, extract_pdf
 from book2md.postprocess import clean_markdown, extract_heading_outline
+from book2md.repair import has_text_layer, repair
 from book2md.tts_text import (
     chapters_from_sections,
+    dropped_table_rows,
     merge_short_chapters,
     slugify,
     split_chapters,
@@ -27,6 +29,7 @@ def convert(
     min_chapter_words: int,
     page_range: str | None = None,
     split: str = "toc",
+    repair_dropped_text: bool = True,
 ) -> None:
     if not pdf_path.exists():
         print(f"error: no such file: {pdf_path}", file=sys.stderr)
@@ -51,6 +54,33 @@ def convert(
 
     print("[2/3] cleaning markdown ...")
     full_md = clean_markdown(raw_md)
+
+    if repair_dropped_text:
+        if page_range:
+            # The comparison is whole-PDF against whole-Markdown; with only some pages converted
+            # every other page would read as dropped text.
+            print(f"    skipping the dropped-text check (only pages {page_range} were converted)")
+        elif not has_text_layer(pdf_path):
+            print("    scanned PDF (no text layer) - can't check marker's output against it")
+        else:
+            full_md, recovered, unplaced = repair(pdf_path, full_md)
+            if recovered:
+                print(
+                    f"    recovered {len(recovered)} line(s) marker dropped, "
+                    f"from the PDF's own text layer:"
+                )
+                for line in recovered:
+                    print(f"      + {line[:88]}")
+            if unplaced:
+                print(
+                    f"    warning: {len(unplaced)} dropped line(s) couldn't be placed "
+                    f"unambiguously and were left out - add them to full.md by hand:"
+                )
+                for line in unplaced:
+                    print(f"      ? {line[:88]}")
+            if not recovered and not unplaced:
+                print("    checked against the PDF's text layer - nothing dropped")
+
     book_dir.mkdir(parents=True, exist_ok=True)
     full_md_path = book_dir / "full.md"
     full_md_path.write_text(full_md, encoding="utf-8")
@@ -69,18 +99,27 @@ def convert(
 
     if tts:
         print("[3/3] splitting into TTS chapters ...")
-        sections = None if split == "heading" else split_chapters_by_toc(full_md)
-        if sections is not None:
+        unresolved: list[str] = []
+        toc_sections = None if split == "heading" else split_chapters_by_toc(full_md, unresolved)
+        if toc_sections is not None:
+            sections = toc_sections
             print(
                 f"    split on the book's linked table of contents ({len(sections)} entries; "
                 "front matter before the first entry is excluded)"
             )
+            if unresolved:
+                print(
+                    f"    warning: {len(unresolved)} table-of-contents entr(y/ies) point at an "
+                    f"anchor missing from the body, so they get no chapter of their own and "
+                    f"their text falls into the chapter before: {', '.join(unresolved)}"
+                )
             chapters = chapters_from_sections(sections)
         else:
             if split == "toc":
                 print("    no linked table of contents found - falling back to heading split")
             print(f"    split on heading level {chapter_level}")
-            chapters = chapters_from_sections(split_chapters(full_md, chapter_level))
+            sections = split_chapters(full_md, chapter_level)
+            chapters = chapters_from_sections(sections)
             raw_count = len(chapters)
             chapters = merge_short_chapters(chapters, min_chapter_words)
             if len(chapters) != raw_count:
@@ -89,10 +128,17 @@ def convert(
                     f"(< {min_chapter_words} words, likely TOC/cover noise) into their neighbor"
                 )
         unstripped = [c.title for c in chapters if not c.title_stripped]
-        if sections is not None and unstripped:
+        if toc_sections is not None and unstripped:
             print(
                 f"    warning: couldn't locate the printed title in {len(unstripped)} chapter(s) "
                 f"- it will be narrated twice: {', '.join(unstripped)}"
+            )
+
+        table_rows, table_chars = dropped_table_rows(sections)
+        if table_rows:
+            print(
+                f"    dropped {table_rows} table row(s), {table_chars:,} characters - tables are "
+                "not narratable, but check full.md if the book carries content in them"
             )
 
         tts_dir = book_dir / "tts"
@@ -130,6 +176,19 @@ def main() -> None:
     p_convert.add_argument("--tts", dest="tts", action="store_true", default=None)
     p_convert.add_argument("--no-tts", dest="tts", action="store_false")
     p_convert.add_argument("--out", type=Path, default=Path("data/output"), help="Output root dir")
+    p_convert.add_argument(
+        "--repair",
+        dest="repair",
+        action="store_true",
+        default=True,
+        help="Recover text marker dropped, using the PDF's text layer (default)",
+    )
+    p_convert.add_argument(
+        "--no-repair",
+        dest="repair",
+        action="store_false",
+        help="Keep marker's output as-is, dropped text included",
+    )
     p_convert.add_argument(
         "--split",
         choices=["toc", "heading"],
@@ -175,6 +234,7 @@ def main() -> None:
                 args.min_chapter_words,
                 args.pages,
                 args.split,
+                args.repair,
             )
         except (MarkerNotFoundError, MarkerExtractionError) as e:
             print(f"error: {e}", file=sys.stderr)

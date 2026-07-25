@@ -1,7 +1,7 @@
-"""Markdown -> plain narration text, chunked by chapter, for pasting into rainvoice's Narrate tab.
+r"""Markdown -> plain narration text, chunked by chapter, for pasting into rainvoice's Narrate tab.
 
-Known limitation: inline `$...$` math stripping can misfire on currency (e.g. "$5"). Books in the
-target domain (fiction/non-fiction, not math texts) rarely mix the two; revisit if that changes.
+Currency and math both use `$`, but marker escapes literal currency as `\$`, so the two are
+distinguishable: only unescaped `$...$` is treated as math, and escapes are unwound at the end.
 """
 
 import re
@@ -12,7 +12,11 @@ from book2md.postprocess import collapse_blank_lines, dehyphenate
 _FOOTNOTE_DEF_RE = re.compile(r"^\[\^[^\]]+\]:.*$", re.MULTILINE)
 _FOOTNOTE_REF_RE = re.compile(r"\[\^[^\]]+\]")
 _MATH_BLOCK_RE = re.compile(r"\$\$.*?\$\$", re.DOTALL)
-_MATH_INLINE_RE = re.compile(r"\$[^$\n]+\$")
+# marker escapes literal currency as `\$`, which is exactly what tells it apart from a math
+# delimiter -- so only an unescaped pair opens and closes inline math.
+_MATH_INLINE_RE = re.compile(r"(?<!\\)\$[^$\n]*(?<!\\)\$")
+# `\\{1,2}` because marker double-escapes currency inside link text (`\\$14 Million`).
+_MD_ESCAPE_RE = re.compile(r"\\{1,2}([\\`*_{}\[\]()#+\-.!$&<>~|])")
 _IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 _TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
@@ -31,6 +35,8 @@ _LEADING_NUMBER_RE = re.compile(r"^\s*\d+\s*[.:)]\s*")
 _SLUG_RE = re.compile(r"[^a-z0-9가-힣]+")
 _TOC_ENTRY_RE = re.compile(r"^\s*(?:#{1,6}\s+)?\**\s*\[([^\]]+)\]\(#(page-\d+-\d+)\)([^\[\]]*)$")
 _HEADING_ONLY_RE = re.compile(r"^\s*#{1,6}\s+\S")
+# A chapter number alone on a line, however marker decorated it: "# 4.", "**6.**", "17."
+_BARE_NUMBER_RE = re.compile(r"^\s*(?:#{1,6}\s*)?[*_]{0,2}\d{1,3}\s*[.:)]?[*_]{0,2}\s*$")
 
 
 def slugify(text: str, fallback: str = "chapter") -> str:
@@ -56,6 +62,8 @@ def strip_markdown_to_text(body_md: str) -> str:
     text = _BLOCKQUOTE_RE.sub("", text)
     text = _LIST_MARKER_RE.sub("", text)
     text = _HRULE_RE.sub("", text)
+    # Last, so escapes still shield literal `$`/`*`/`_` from the rules above.
+    text = _MD_ESCAPE_RE.sub(r"\1", text)
     text = collapse_blank_lines(dehyphenate(text))
     return text.strip()
 
@@ -127,7 +135,19 @@ def _find_toc(lines: list[str], max_gap: int = 3, min_entries: int = 5) -> list[
     return [(title, anchor) for _, title, anchor in cluster]
 
 
-def split_chapters_by_toc(md_text: str) -> list[tuple[str, str]] | None:
+def dropped_table_rows(sections: list[tuple[str, str]]) -> tuple[int, int]:
+    """(rows, characters) that the TTS pass deletes as table markup.
+
+    Reading a table aloud is meaningless, so dropping it is right - but in a technical book it can
+    be several percent of the text, which the caller should be able to say out loud.
+    """
+    rows = [row.strip() for _, body in sections for row in _TABLE_ROW_RE.findall(body)]
+    return len(rows), sum(len(row) for row in rows)
+
+
+def split_chapters_by_toc(
+    md_text: str, unresolved: list[str] | None = None
+) -> list[tuple[str, str]] | None:
     """Split on the book's own linked table of contents. Returns None if there isn't one.
 
     marker's heading levels come from font-size layout guesses and are not consistent within a
@@ -135,6 +155,10 @@ def split_chapters_by_toc(md_text: str) -> list[tuple[str, str]] | None:
     so splitting by level produces both false chapters and split-in-half titles. When the PDF has
     a linked TOC, its `[title](#page-N-0)` entries resolve to `<span id="page-N-0">` anchors in
     the body and give an exact, book-authored chapter map instead.
+
+    Titles whose anchor is missing from the body are appended to `unresolved` if given. Such a
+    chapter loses its own boundary and its text is absorbed by the chapter before it, so the
+    caller should say so rather than let a chapter quietly disappear.
     """
     lines = md_text.split("\n")
     toc = _find_toc(lines)
@@ -150,6 +174,8 @@ def split_chapters_by_toc(md_text: str) -> list[tuple[str, str]] | None:
         m = re.search(rf'<span id="{re.escape(anchor)}"\s*>', body)
         if m:
             starts.append((m.start(), title))
+        elif unresolved is not None:
+            unresolved.append(title)
     if not starts:
         return None
     starts.sort()
@@ -170,10 +196,19 @@ def _toc_end(lines: list[str], toc: list[tuple[str, str]]) -> int:
 
 
 def _trim_dangling_heading(section: str) -> str:
-    """Drop trailing heading-only lines — a chapter number ("# 4.") often sits just before the
-    next chapter's anchor and would otherwise end up glued to the previous chapter."""
+    """Drop the next chapter's opening lines that sit before its own anchor.
+
+    A chapter's printed number precedes the page anchor, so it lands at the end of the chapter
+    before it. marker renders it either as a heading ("# 4.") or as a plain bold paragraph
+    ("**6.**") depending on the page's layout, so both have to go - the number is already part of
+    the title we write from the table of contents.
+    """
     lines = section.rstrip().split("\n")
-    while lines and (not lines[-1].strip() or _HEADING_ONLY_RE.match(lines[-1])):
+    while lines and (
+        not lines[-1].strip()
+        or _HEADING_ONLY_RE.match(lines[-1])
+        or _BARE_NUMBER_RE.match(lines[-1])
+    ):
         lines.pop()
     return "\n".join(lines).strip()
 

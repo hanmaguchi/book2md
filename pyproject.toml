@@ -6,6 +6,9 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "marker-pdf>=1.10.1",
+    # Already installed as a marker-pdf dependency, declared because repair.py imports it directly
+    # to read the PDF's text layer.
+    "pypdfium2>=5.10.1",
 ]
 
 [project.scripts]

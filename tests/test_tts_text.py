@@ -1,6 +1,7 @@
 from book2md.tts_text import (
     Chapter,
     chapters_from_sections,
+    dropped_table_rows,
     markdown_to_tts_chapters,
     merge_short_chapters,
     slugify,
@@ -111,12 +112,43 @@ def test_split_by_toc_trims_dangling_chapter_number():
     assert sections["1. One"].endswith("body one")
 
 
+def test_split_by_toc_trims_dangling_bold_chapter_number():
+    body = BODY_5.replace('<span id="page-3-0"></span>', '**2.**\n\n<span id="page-3-0"></span>')
+    sections = dict(split_chapters_by_toc(_book_with_toc(TOC_5, body)))
+    assert sections["1. One"].endswith("body one")
+
+
+def test_split_by_toc_keeps_a_trailing_year():
+    body = BODY_5.replace('<span id="page-3-0"></span>', '1945.\n\n<span id="page-3-0"></span>')
+    sections = dict(split_chapters_by_toc(_book_with_toc(TOC_5, body)))
+    assert sections["1. One"].endswith("1945.")
+
+
 def test_split_chapters_strips_emphasis_from_titles():
     md = "# **An A-Mazing Way**\n\na\n\n# *A Discussion* Later\n\nb\n"
     assert [t for t, _ in split_chapters(md, level=1)] == [
         "An A-Mazing Way",
         "A Discussion Later",
     ]
+
+
+def test_split_by_toc_reports_entries_whose_anchor_is_missing():
+    body = BODY_5.replace('<span id="page-3-0"></span>\n\n', "")
+    unresolved: list[str] = []
+    sections = split_chapters_by_toc(_book_with_toc(TOC_5, body), unresolved)
+    assert unresolved == ["2. Two"]
+    assert [t for t, _ in sections] == ["Introduction", "1. One", "3. Three", "Endnotes"]
+    # the orphaned text is still there, absorbed by the chapter before it
+    assert "body two" in dict(sections)["1. One"]
+
+
+def test_dropped_table_rows_counts_what_the_tts_pass_deletes():
+    sections = [("Ch", "text\n\n| a | b |\n| 1 | 2 |\n\nmore")]
+    assert dropped_table_rows(sections) == (2, len("| a | b |") + len("| 1 | 2 |"))
+
+
+def test_dropped_table_rows_is_zero_without_tables():
+    assert dropped_table_rows([("Ch", "just prose")]) == (0, 0)
 
 
 def test_chapters_drop_the_printed_title_block():
@@ -138,6 +170,19 @@ def test_chapters_keep_body_when_title_never_printed():
     chapters = chapters_from_sections(split_chapters_by_toc(_book_with_toc(TOC_5, body)))
     assert chapters[1].title_stripped is False
     assert chapters[1].text == "body one"
+
+
+def test_strip_markdown_keeps_escaped_currency_and_the_text_between_it():
+    md = r"He paid \$5 for it and sold it for \$9 later."
+    assert strip_markdown_to_text(md) == "He paid $5 for it and sold it for $9 later."
+
+
+def test_strip_markdown_unescapes_other_markdown_escapes():
+    assert strip_markdown_to_text(r"a \(January 2020\) note") == "a (January 2020) note"
+
+
+def test_strip_markdown_still_removes_real_inline_math():
+    assert strip_markdown_to_text("Formula $E=mc^2$ here.") == "Formula  here."
 
 
 def test_strip_markdown_removes_horizontal_rules():
