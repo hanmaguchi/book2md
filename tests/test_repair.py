@@ -78,3 +78,52 @@ def test_anchor_links_do_not_count_as_differing_text():
     pdf_line = "47 G. Livingston, about one-in five U.S. parents, Pew Research Center"
     md_line = "[47 G. Livingston, about one-in](#page-143-0)five U.S. parents, Pew Research Center"
     assert _comparable(pdf_line) == _comparable(md_line)
+
+
+KO_A = "리처드 퍼스콘은 로널드 리드가 갖지 못한 모든 것을 가진 사람이었다."
+KO_B = "그러다 모든 것이 무너졌다. 금화를 건너뛴 그 임원처럼 말이다."
+
+
+def test_korean_lines_are_compared_not_blanked():
+    """An a-z0-9 allowlist reduced Korean to nothing, putting every line under _MIN_CHARS."""
+    assert len(_comparable(KO_A)) >= repair_mod._MIN_CHARS
+
+
+def test_recovers_a_dropped_korean_line(pages):
+    pages([[KO_A, KO_B]])
+    fixed, recovered, unplaced = repair("x.pdf", f"앞 문단\n\n{KO_A}\n\n다음 장")
+    assert recovered == [KO_B]
+    assert unplaced == []
+    assert fixed.split("\n\n") == ["앞 문단", KO_A, KO_B, "다음 장"]
+
+
+def test_finds_nothing_when_the_korean_text_is_complete(pages):
+    pages([[KO_A, KO_B]])
+    assert find_missing("x.pdf", f"{KO_A}\n\n{KO_B}") == []
+
+
+def test_han_characters_survive_normalisation():
+    """Korean books quote Hanja; `[^a-z0-9가-힣]` would have dropped it as well."""
+    assert _comparable("大韓民國 憲法 第一條") == "大韓民國憲法第一條"
+
+
+def test_a_korean_text_layer_is_not_mistaken_for_a_scan(pages):
+    """It used to read as a scan, so the check skipped the book and said it could not run."""
+    pages([[KO_A, KO_B] * 10, [KO_A] * 10])
+    assert repair_mod.has_text_layer("x.pdf") is True
+
+
+def test_a_pdf_with_no_text_layer_still_reads_as_a_scan(pages):
+    pages([[], ["3"], []])
+    assert repair_mod.has_text_layer("x.pdf") is False
+
+
+def test_superscript_endnote_markers_match_plain_ones(pages):
+    """One extractor writes the marker as a superscript digit, the other as a plain one."""
+    assert _comparable("adjusted for inflation.\u00b9\u2076") == _comparable(
+        "adjusted for inflation.16"
+    )
+
+
+def test_a_composed_accent_matches_a_combining_one():
+    assert _comparable("cafe\u0301 society") == _comparable("café society")

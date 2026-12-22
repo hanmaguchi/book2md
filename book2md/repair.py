@@ -13,14 +13,21 @@ Scanned PDFs have no text layer to compare against; there the check finds nothin
 """
 
 import re
+import unicodedata
 from pathlib import Path
 
 import pypdfium2 as pdfium
 
 # Below this many comparable characters a line is page furniture (folios, running heads) or a
-# fragment split across a page break, and matching it would be noise rather than signal.
+# fragment split across a page break, and matching it would be noise rather than signal. Calibrated
+# on Latin text; a Korean or Han line carries more per character, so the same floor is stricter
+# there and may let a short dropped line through. Revisit against a real Korean book.
 _MIN_CHARS = 25
-_COMPARABLE_RE = re.compile(r"[^a-z0-9]+")
+# `\W` is Unicode-aware, so letters of any script survive; an `a-z0-9` allowlist would reduce a
+# Korean or Han line to nothing, putting it under _MIN_CHARS and taking it out of the comparison
+# entirely - the whole check would then pass silently over a book it cannot read. `_` is stripped
+# alongside, since `\w` keeps it and Markdown uses it for emphasis.
+_COMPARABLE_RE = re.compile(r"[\W_]+")
 _QUOTES = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "￾": "", "﻿": ""})
 # Markup that carries text the PDF has no counterpart for: an anchor target inside a line
 # (`[... one-in](#page-143-0)five ...`) would otherwise read as a difference in the prose itself.
@@ -29,7 +36,7 @@ _LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 
 
 def _comparable(text: str) -> str:
-    """Reduce text to what survives both extractors: letters and digits, lowercased.
+    """Reduce text to what survives both extractors: letters and digits of any script, lowercased.
 
     marker rewraps lines, joins hyphenated words, escapes punctuation, and wraps spans in links;
     the PDF text layer does none of that. Dropping all of it makes the two directly comparable.
@@ -37,7 +44,12 @@ def _comparable(text: str) -> str:
     text = text.translate(_QUOTES)
     text = _MARKUP_RE.sub("", text)
     text = _LINK_RE.sub(r"\1", text)
-    return _COMPARABLE_RE.sub("", re.sub(r"\\(.)", r"\1", text).lower())
+    text = re.sub(r"\\(.)", r"\1", text)
+    # NFKC folds the compatibility forms the two extractors can disagree on: an endnote marker is
+    # a superscript digit in one and a plain one in the other, and an accent may be composed or
+    # combining. Without it those read as differences in the prose.
+    text = unicodedata.normalize("NFKC", text)
+    return _COMPARABLE_RE.sub("", text.lower())
 
 
 def _page_lines(pdf_path: Path) -> list[list[str]]:
