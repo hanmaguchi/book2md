@@ -29,7 +29,11 @@ _ITALIC_RE = re.compile(r"\*([^*]+)\*|_([^_]+)_")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _CODE_FENCE_RE = re.compile(r"^```.*$", re.MULTILINE)
 _BLOCKQUOTE_RE = re.compile(r"^>\s?", re.MULTILINE)
-_LIST_MARKER_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+", re.MULTILINE)
+# `[ \t]`, not `\s`, on both sides: `\s` matches newlines, so the marker swallowed the blank line
+# around it. A number alone on a line took the paragraph break after it (gluing two paragraphs into
+# one), and a list took the break before it (gluing its lead-in sentence to the first item). Both
+# read as a missing pause in narration.
+_LIST_MARKER_RE = re.compile(r"^[ \t]*(?:[-*+]|\d+\.)[ \t]+", re.MULTILINE)
 # marker emits page anchors as raw HTML (`<span id="page-51-0"></span>`); TTS must not read them.
 _HTML_TAG_RE = re.compile(r"</?[a-zA-Z][^>\n]*>")
 _HRULE_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$", re.MULTILINE)

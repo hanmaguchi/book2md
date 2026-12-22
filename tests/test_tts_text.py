@@ -313,3 +313,19 @@ def test_dropped_table_rows_ignores_the_header_rule():
     rows, chars = dropped_table_rows(sections)
     assert rows == 2
     assert chars == len("| Year | Debt |") + len("| 1945 | x |")
+
+
+def test_strip_markdown_keeps_the_break_before_a_list():
+    """`\\s` after the marker ate the blank line too, running the lead-in into the first item."""
+    text = strip_markdown_to_text("Remember a few things.\n\n- alpha\n- beta\n")
+    assert text == "Remember a few things.\n\nalpha\nbeta"
+
+
+def test_strip_markdown_does_not_glue_paragraphs_across_a_bare_number():
+    text = strip_markdown_to_text("Paragraph one.\n\n1.\n\nParagraph two.")
+    assert "one.\n\n" in text
+    assert "one.\nParagraph" not in text
+
+
+def test_strip_markdown_keeps_a_year_that_stands_alone():
+    assert "1929." in strip_markdown_to_text("Before.\n\n1929.\n\nThe crash came.")
