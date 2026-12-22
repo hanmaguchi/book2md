@@ -7,6 +7,7 @@ from book2md.extract import MarkerExtractionError, MarkerNotFoundError, extract_
 from book2md.postprocess import clean_markdown, extract_heading_outline
 from book2md.repair import has_text_layer, repair
 from book2md.tts_text import (
+    Chapter,
     chapters_from_sections,
     dropped_table_rows,
     merge_short_chapters,
@@ -15,9 +16,38 @@ from book2md.tts_text import (
     split_chapters_by_toc,
 )
 
+_MAX_LISTED = 40
+
 
 def _default_tts(lang: str | None) -> bool:
     return lang == "en"
+
+
+def _print_outline(full_md: str) -> None:
+    """marker's heading levels, for choosing --chapter-level.
+
+    The levels are font-size guesses and mostly wrong about chapters (see README), so each split
+    branch decides for itself whether they are worth 40-odd lines: the heading split needs them to
+    pick a level, the TOC split would only have them bury the warnings that matter.
+    """
+    outline = extract_heading_outline(full_md)
+    print(f"    detected {len(outline)} heading(s):")
+    for level, title in outline[:_MAX_LISTED]:
+        print(f"      {'  ' * (level - 1)}- (h{level}) {title}")
+    if len(outline) > _MAX_LISTED:
+        print(f"      ... and {len(outline) - _MAX_LISTED} more")
+
+
+def _print_chapters(chapters: list[Chapter]) -> None:
+    """The split that was actually used, with word counts.
+
+    The counts are the quickest check that the split is right: a chapter at twice its neighbours'
+    length is usually two chapters whose boundary went missing.
+    """
+    for i, chapter in enumerate(chapters[:_MAX_LISTED], start=1):
+        print(f"      {i:02d} {chapter.title[:58]:<58} {len(chapter.text.split()):>6,}w")
+    if len(chapters) > _MAX_LISTED:
+        print(f"      ... and {len(chapters) - _MAX_LISTED} more")
 
 
 def convert(
@@ -30,6 +60,7 @@ def convert(
     page_range: str | None = None,
     split: str = "toc",
     repair_dropped_text: bool = True,
+    verbose: bool = False,
 ) -> None:
     if not pdf_path.exists():
         print(f"error: no such file: {pdf_path}", file=sys.stderr)
@@ -90,13 +121,6 @@ def convert(
         if img.suffix.lower() in {".png", ".jpg", ".jpeg"}:
             shutil.copy2(img, book_dir / img.name)
 
-    outline = extract_heading_outline(full_md)
-    print(f"    detected {len(outline)} headings:")
-    for level, title in outline[:40]:
-        print(f"      {'  ' * (level - 1)}- (h{level}) {title}")
-    if len(outline) > 40:
-        print(f"      ... and {len(outline) - 40} more")
-
     if tts:
         print("[3/3] splitting into TTS chapters ...")
         unresolved: list[str] = []
@@ -107,6 +131,8 @@ def convert(
                 f"    split on the book's linked table of contents ({len(sections)} entries; "
                 "front matter before the first entry is excluded)"
             )
+            if verbose:
+                _print_outline(full_md)
             if unresolved:
                 print(
                     f"    warning: {len(unresolved)} table-of-contents entr(y/ies) point at an "
@@ -117,6 +143,7 @@ def convert(
         else:
             if split == "toc":
                 print("    no linked table of contents found - falling back to heading split")
+            _print_outline(full_md)
             print(f"    split on heading level {chapter_level}")
             sections = split_chapters(full_md, chapter_level)
             chapters = chapters_from_sections(sections)
@@ -128,7 +155,7 @@ def convert(
                     f"(< {min_chapter_words} words, likely TOC/cover noise) into their neighbor"
                 )
         unstripped = [c.title for c in chapters if not c.title_stripped]
-        if toc_sections is not None and unstripped:
+        if unstripped:
             print(
                 f"    warning: couldn't locate the printed title in {len(unstripped)} chapter(s) "
                 f"- it will be narrated twice: {', '.join(unstripped)}"
@@ -154,6 +181,7 @@ def convert(
             out_path = tts_dir / f"{i:02d}_{chapter.slug}.txt"
             out_path.write_text(f"{chapter.title}\n\n{chapter.text}\n", encoding="utf-8")
         print(f"    wrote {len(chapters)} chapter file(s) to {tts_dir}")
+        _print_chapters(chapters)
 
         audiobook_path = book_dir / "audiobook.md"
         audiobook_path.write_text(
@@ -162,6 +190,7 @@ def convert(
         print(f"    wrote {audiobook_path} ({len(chapters)} chapters, one # heading each)")
     else:
         print("[3/3] skipped (--no-tts)")
+        _print_outline(full_md)
 
     print(f"done: {book_dir}")
 
@@ -176,6 +205,12 @@ def main() -> None:
     p_convert.add_argument("--tts", dest="tts", action="store_true", default=None)
     p_convert.add_argument("--no-tts", dest="tts", action="store_false")
     p_convert.add_argument("--out", type=Path, default=Path("data/output"), help="Output root dir")
+    p_convert.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Also print marker's heading outline, which the TOC split otherwise hides as noise",
+    )
     p_convert.add_argument(
         "--repair",
         dest="repair",
@@ -228,13 +263,14 @@ def main() -> None:
             convert(
                 args.pdf,
                 args.out,
-                args.lang,
-                args.tts,
-                args.chapter_level,
-                args.min_chapter_words,
-                args.pages,
-                args.split,
-                args.repair,
+                lang=args.lang,
+                tts=args.tts,
+                chapter_level=args.chapter_level,
+                min_chapter_words=args.min_chapter_words,
+                page_range=args.pages,
+                split=args.split,
+                repair_dropped_text=args.repair,
+                verbose=args.verbose,
             )
         except (MarkerNotFoundError, MarkerExtractionError) as e:
             print(f"error: {e}", file=sys.stderr)

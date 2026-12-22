@@ -5,7 +5,7 @@ distinguishable: only unescaped `$...$` is treated as math, and escapes are unwo
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from book2md.postprocess import collapse_blank_lines, dehyphenate
 
@@ -37,6 +37,15 @@ _TOC_ENTRY_RE = re.compile(r"^\s*(?:#{1,6}\s+)?\**\s*\[([^\]]+)\]\(#(page-\d+-\d
 _HEADING_ONLY_RE = re.compile(r"^\s*#{1,6}\s+\S")
 # A chapter number alone on a line, however marker decorated it: "# 4.", "**6.**", "17."
 _BARE_NUMBER_RE = re.compile(r"^\s*(?:#{1,6}\s*)?[*_]{0,2}\d{1,3}\s*[.:)]?[*_]{0,2}\s*$")
+
+
+# Titles `split_chapters` invents for text that has no heading of its own. Nothing printed them,
+# so there is no title block to remove and nothing to report when one isn't found. Defined here
+# rather than written out at both ends: the producer below and the consumer in
+# `chapters_from_sections` would otherwise agree only by spelling.
+_INTRO_TITLE = "intro"
+_FULL_TITLE = "full"
+_SYNTHETIC_TITLES = frozenset({_INTRO_TITLE, _FULL_TITLE})
 
 
 def slugify(text: str, fallback: str = "chapter") -> str:
@@ -97,12 +106,12 @@ def split_chapters(md_text: str, level: int = 1) -> list[tuple[str, str]]:
     heading_re = re.compile(rf"^{marker}\s+(.*)$", re.MULTILINE)
     matches = list(heading_re.finditer(md_text))
     if not matches:
-        return [("full", md_text)]
+        return [(_FULL_TITLE, md_text)]
 
     chapters: list[tuple[str, str]] = []
     intro = md_text[: matches[0].start()].strip()
     if intro:
-        chapters.append(("intro", intro))
+        chapters.append((_INTRO_TITLE, intro))
 
     for i, m in enumerate(matches):
         title = _clean_title(m.group(1))
@@ -113,12 +122,18 @@ def split_chapters(md_text: str, level: int = 1) -> list[tuple[str, str]]:
     return chapters
 
 
-def _find_toc(lines: list[str], max_gap: int = 3, min_entries: int = 5) -> list[tuple[str, str]]:
+def _find_toc(
+    lines: list[str], max_gap: int = 3, min_entries: int = 5
+) -> tuple[list[tuple[str, str]], int]:
     """First tight cluster of standalone `[title](#page-N-M)` lines — the table of contents.
 
     Endnote citations have the same shape, so a lone match means nothing; only a run of them
     spaced no more than `max_gap` lines apart is a TOC. The first such run wins, since the TOC
     precedes the body.
+
+    Returns (entries, line index just past the cluster). The caller needs that index to search
+    for anchors below the TOC, and only the cluster itself knows where it ended: endnotes cite
+    the same anchors further down, so looking the last one up again finds the wrong line.
     """
     cluster: list[tuple[int, str, str]] = []
     for i, line in enumerate(lines):
@@ -131,8 +146,8 @@ def _find_toc(lines: list[str], max_gap: int = 3, min_entries: int = 5) -> list[
             cluster = []
         cluster.append((i, _clean_title(f"{m.group(1)} {m.group(3)}"), m.group(2)))
     if len(cluster) < min_entries:
-        return []
-    return [(title, anchor) for _, title, anchor in cluster]
+        return [], 0
+    return [(title, anchor) for _, title, anchor in cluster], cluster[-1][0] + 1
 
 
 def dropped_table_rows(sections: list[tuple[str, str]]) -> tuple[int, int]:
@@ -161,12 +176,12 @@ def split_chapters_by_toc(
     caller should say so rather than let a chapter quietly disappear.
     """
     lines = md_text.split("\n")
-    toc = _find_toc(lines)
+    toc, toc_end = _find_toc(lines)
     if not toc:
         return None
 
     # Search for anchors only after the TOC so a TOC entry can't match its own line.
-    body_offset = sum(len(line) + 1 for line in lines[: _toc_end(lines, toc)])
+    body_offset = sum(len(line) + 1 for line in lines[:toc_end])
     body = md_text[body_offset:]
 
     starts: list[tuple[int, str]] = []
@@ -185,14 +200,6 @@ def split_chapters_by_toc(
         end = starts[i + 1][0] if i + 1 < len(starts) else len(body)
         sections.append((title, _trim_dangling_heading(body[pos:end])))
     return sections
-
-
-def _toc_end(lines: list[str], toc: list[tuple[str, str]]) -> int:
-    last_anchor = toc[-1][1]
-    for i in range(len(lines) - 1, -1, -1):
-        if f"](#{last_anchor})" in lines[i]:
-            return i + 1
-    return 0
 
 
 def _trim_dangling_heading(section: str) -> str:
@@ -252,7 +259,10 @@ def chapters_from_sections(sections: list[tuple[str, str]]) -> list[Chapter]:
     chapters = []
     seen_slugs: dict[str, int] = {}
     for title, body_md in sections:
-        body_md, stripped = _strip_title_block(body_md, title)
+        if title in _SYNTHETIC_TITLES:
+            stripped = True
+        else:
+            body_md, stripped = _strip_title_block(body_md, title)
         text = strip_markdown_to_text(body_md)
         if not text:
             continue
@@ -286,7 +296,13 @@ def merge_short_chapters(chapters: list[Chapter], min_words: int = 100) -> list[
     pending: Chapter | None = None
     for ch in chapters:
         if pending is not None:
-            ch = Chapter(slug=ch.slug, title=ch.title, text=f"{pending.text}\n\n{ch.text}".strip())
+            # `replace` rather than a fresh Chapter, so a merge can never silently reset a field.
+            # The merged text holds both bodies, so it is only title-clean if both were.
+            ch = replace(
+                ch,
+                text=f"{pending.text}\n\n{ch.text}".strip(),
+                title_stripped=ch.title_stripped and pending.title_stripped,
+            )
             pending = None
         if len(ch.text.split()) < min_words:
             pending = ch
@@ -296,8 +312,10 @@ def merge_short_chapters(chapters: list[Chapter], min_words: int = 100) -> list[
     if pending is not None:
         if merged:
             last = merged[-1]
-            merged[-1] = Chapter(
-                slug=last.slug, title=last.title, text=f"{last.text}\n\n{pending.text}".strip()
+            merged[-1] = replace(
+                last,
+                text=f"{last.text}\n\n{pending.text}".strip(),
+                title_stripped=last.title_stripped and pending.title_stripped,
             )
         else:
             merged.append(pending)

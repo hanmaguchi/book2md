@@ -276,3 +276,34 @@ def test_merge_short_chapters_all_short_keeps_last_as_only_chapter():
     merged = merge_short_chapters(chapters, min_words=100)
     assert len(merged) == 1
     assert merged[0].slug == "b"
+
+
+def test_split_by_toc_survives_endnotes_citing_the_last_toc_anchor():
+    """Endnotes cite the same anchors, so the TOC's end can't be found by looking one up again."""
+    body = f"{BODY_5}\n\n[12 A citation.](#page-5-0)"
+    sections = split_chapters_by_toc(_book_with_toc(TOC_5, body))
+    assert sections is not None, "a citation below the body must not void the TOC split"
+    assert [t for t, _ in sections] == ["Introduction", "1. One", "2. Two", "3. Three", "Endnotes"]
+
+
+def test_merge_keeps_an_unstripped_title_visible():
+    chapters = [
+        Chapter(slug="a", title="A", text="x", title_stripped=False),
+        Chapter(slug="b", title="B", text=" ".join(["word"] * 200)),
+    ]
+    assert merge_short_chapters(chapters, min_words=100)[0].title_stripped is False
+
+
+def test_merge_keeps_clean_chapters_clean():
+    chapters = [
+        Chapter(slug="a", title="A", text="x"),
+        Chapter(slug="b", title="B", text=" ".join(["word"] * 200)),
+    ]
+    assert merge_short_chapters(chapters, min_words=100)[0].title_stripped is True
+
+
+def test_invented_front_matter_title_is_not_reported_as_unstripped():
+    """`intro` is this module's own label, not a printed title, so there is nothing to strip."""
+    chapters = chapters_from_sections(split_chapters("cover text\n\n# One\n\nbody\n", level=1))
+    assert [c.title for c in chapters] == ["intro", "One"]
+    assert all(c.title_stripped for c in chapters)
