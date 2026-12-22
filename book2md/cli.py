@@ -17,6 +17,35 @@ from book2md.tts_text import (
 )
 
 _MAX_LISTED = 40
+_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
+
+
+def _warn(message: str) -> None:
+    """Warnings belong on stderr, so `book2md convert ... > log` still shows them.
+
+    stdout is flushed first: the two streams buffer differently, and a warning that lands out of
+    order reads as if it belonged to the wrong step.
+    """
+    sys.stdout.flush()
+    print(message, file=sys.stderr)
+
+
+def _carry_images(src_dir: Path, book_dir: Path) -> int:
+    """Copy marker's extracted images next to full.md, replacing the previous run's.
+
+    A re-run can produce a different set - different pages, a different split - and an image left
+    behind from the last run is referenced by nothing yet sits among the real ones. Returns how
+    many such orphans were removed.
+    """
+    fresh = {p.name for p in src_dir.iterdir() if p.suffix.lower() in _IMAGE_SUFFIXES}
+    orphans = [
+        p for p in book_dir.iterdir() if p.suffix.lower() in _IMAGE_SUFFIXES and p.name not in fresh
+    ]
+    for orphan in orphans:
+        orphan.unlink()
+    for name in fresh:
+        shutil.copy2(src_dir / name, book_dir / name)
+    return len(orphans)
 
 
 def _default_tts(lang: str | None) -> bool:
@@ -103,12 +132,11 @@ def convert(
                 for line in recovered:
                     print(f"      + {line[:88]}")
             if unplaced:
-                print(
+                _warn(
                     f"    warning: {len(unplaced)} dropped line(s) couldn't be placed "
-                    f"unambiguously and were left out - add them to full.md by hand:"
+                    f"unambiguously and were left out - add them to full.md by hand:\n"
+                    + "\n".join(f"      ? {line[:88]}" for line in unplaced)
                 )
-                for line in unplaced:
-                    print(f"      ? {line[:88]}")
             if not recovered and not unplaced:
                 print("    checked against the PDF's text layer - nothing dropped")
 
@@ -116,10 +144,9 @@ def convert(
     full_md_path = book_dir / "full.md"
     full_md_path.write_text(full_md, encoding="utf-8")
 
-    # marker writes extracted images next to the .md file; carry them alongside full.md.
-    for img in raw_md_path.parent.glob("*"):
-        if img.suffix.lower() in {".png", ".jpg", ".jpeg"}:
-            shutil.copy2(img, book_dir / img.name)
+    orphaned = _carry_images(raw_md_path.parent, book_dir)
+    if orphaned:
+        print(f"    removed {orphaned} image(s) from a previous run")
 
     if tts:
         print("[3/3] splitting into TTS chapters ...")
@@ -134,7 +161,7 @@ def convert(
             if verbose:
                 _print_outline(full_md)
             if unresolved:
-                print(
+                _warn(
                     f"    warning: {len(unresolved)} table-of-contents entr(y/ies) point at an "
                     f"anchor missing from the body, so they get no chapter of their own and "
                     f"their text falls into the chapter before: {', '.join(unresolved)}"
@@ -156,7 +183,7 @@ def convert(
                 )
         unstripped = [c.title for c in chapters if not c.title_stripped]
         if unstripped:
-            print(
+            _warn(
                 f"    warning: couldn't locate the printed title in {len(unstripped)} chapter(s) "
                 f"- it will be narrated twice: {', '.join(unstripped)}"
             )
@@ -212,17 +239,14 @@ def main() -> None:
         help="Also print marker's heading outline, which the TOC split otherwise hides as noise",
     )
     p_convert.add_argument(
-        "--repair",
-        dest="repair",
-        action="store_true",
-        default=True,
-        help="Recover text marker dropped, using the PDF's text layer (default)",
-    )
-    p_convert.add_argument(
         "--no-repair",
         dest="repair",
         action="store_false",
-        help="Keep marker's output as-is, dropped text included",
+        default=True,
+        help=(
+            "Keep marker's output as-is, dropped text included. Recovery from the PDF's text "
+            "layer is otherwise on"
+        ),
     )
     p_convert.add_argument(
         "--split",

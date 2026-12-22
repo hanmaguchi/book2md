@@ -2,7 +2,6 @@ from book2md.tts_text import (
     Chapter,
     chapters_from_sections,
     dropped_table_rows,
-    markdown_to_tts_chapters,
     merge_short_chapters,
     slugify,
     split_chapters,
@@ -239,11 +238,10 @@ def test_strip_markdown_removes_heading_marks_and_list_markers():
     assert "- item" not in text
 
 
-def test_markdown_to_tts_chapters_dedupes_slugs():
-    md = "## Intro\n\na\n\n## Intro\n\nb\n"
-    chapters = markdown_to_tts_chapters(md, chapter_level=2)
-    slugs = [c.slug for c in chapters]
-    assert slugs == ["intro", "intro-2"]
+def test_chapters_dedupe_slugs():
+    md = "## Repeat\n\na\n\n## Repeat\n\nb\n"
+    chapters = chapters_from_sections(split_chapters(md, level=2))
+    assert [c.slug for c in chapters] == ["repeat", "repeat-2"]
 
 
 def _chapter(slug: str, word_count: int) -> Chapter:
@@ -307,3 +305,11 @@ def test_invented_front_matter_title_is_not_reported_as_unstripped():
     chapters = chapters_from_sections(split_chapters("cover text\n\n# One\n\nbody\n", level=1))
     assert [c.title for c in chapters] == ["intro", "One"]
     assert all(c.title_stripped for c in chapters)
+
+
+def test_dropped_table_rows_ignores_the_header_rule():
+    """`|---|---|` is markup with no text in it, so losing it costs the reader nothing."""
+    sections = [("Ch", "text\n\n| Year | Debt |\n|---|------|\n| 1945 | x |\n\nmore")]
+    rows, chars = dropped_table_rows(sections)
+    assert rows == 2
+    assert chars == len("| Year | Debt |") + len("| 1945 | x |")

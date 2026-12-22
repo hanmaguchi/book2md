@@ -20,6 +20,9 @@ _MD_ESCAPE_RE = re.compile(r"\\{1,2}([\\`*_{}\[\]()#+\-.!$&<>~|])")
 _IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 _TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
+# A row of nothing but pipes, dashes and alignment colons: the header rule, which carries no text.
+# Stripped like any other row, but it must not be counted as content the reader lost.
+_TABLE_RULE_RE = re.compile(r"^\s*\|[\s:|-]*\|\s*$")
 _HEADING_MARK_RE = re.compile(r"^#{1,6}\s+", re.MULTILINE)
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*|__([^_]+)__")
 _ITALIC_RE = re.compile(r"\*([^*]+)\*|_([^_]+)_")
@@ -156,7 +159,12 @@ def dropped_table_rows(sections: list[tuple[str, str]]) -> tuple[int, int]:
     Reading a table aloud is meaningless, so dropping it is right - but in a technical book it can
     be several percent of the text, which the caller should be able to say out loud.
     """
-    rows = [row.strip() for _, body in sections for row in _TABLE_ROW_RE.findall(body)]
+    rows = [
+        stripped
+        for _, body in sections
+        for row in _TABLE_ROW_RE.findall(body)
+        if (stripped := row.strip()) and not _TABLE_RULE_RE.match(stripped)
+    ]
     return len(rows), sum(len(row) for row in rows)
 
 
@@ -272,10 +280,6 @@ def chapters_from_sections(sections: list[tuple[str, str]]) -> list[Chapter]:
             slug = f"{slug}-{seen_slugs[slug]}"
         chapters.append(Chapter(slug=slug, title=title, text=text, title_stripped=stripped))
     return chapters
-
-
-def markdown_to_tts_chapters(md_text: str, chapter_level: int = 1) -> list[Chapter]:
-    return chapters_from_sections(split_chapters(md_text, chapter_level))
 
 
 def merge_short_chapters(chapters: list[Chapter], min_words: int = 100) -> list[Chapter]:
